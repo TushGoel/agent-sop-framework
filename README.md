@@ -296,7 +296,6 @@ pytest tests/ -v
 
 | Repo | What It Is |
 |------|-----------|
-| **[agentic-ops](https://github.com/TushGoel/agentic-ops)** | Full production system design — SOP-driven triage in context |
 | **[production-mcp-server](https://github.com/TushGoel/production-mcp-server)** | MCP governance layer — tool access enforcement |
 | **[agent-eval-framework](https://github.com/TushGoel/agent-eval-framework)** | Agent quality measurement and regression detection |
 | **[llm-orchestration](https://github.com/TushGoel/llm-orchestration)** | LLM gateway — model routing, RAG, semantic cache |
