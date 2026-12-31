@@ -4,8 +4,8 @@ SOP runner — executes a SOPDefinition step-by-step with enforcement.
 Enforcement rules:
   - Step 0 (routing) MUST complete before any other step can run
   - MUST steps cannot be skipped — runner raises MandatoryStepSkipped
-  - MUST checklist items must be marked complete before the step advances
-  - Steps execute in order — no jumping ahead
+  - A step cannot complete while an earlier MUST step is still pending
+  - Checklist items are parsed by SOPParser but not checked by the runner
 
 The runner is stateful: it tracks which steps are complete, which
 are in-progress, and what the current execution context is.
@@ -38,7 +38,7 @@ class RunStatus(str, Enum):
 
 
 class MandatoryStepSkipped(Exception):
-    """Raised when a MUST step is skipped or its checklist is incomplete."""
+    """Raised when a MUST step is skipped, or is pending when a later step completes."""
 
 
 class RoutingNotComplete(Exception):
@@ -87,8 +87,10 @@ class SOPRunner:
     The runner enforces:
       1. Routing step (Step 0) must complete before action steps
       2. MUST steps cannot be skipped
-      3. All MUST checklist items must be marked complete before advancing
-      4. Steps execute in declared order
+      3. A step cannot complete while an earlier MUST step is still pending
+      4. finish() returns FAILED if any MUST step is still pending
+
+    Checklist items on a step are not read by the runner.
 
     Usage:
         runner = SOPRunner(sop_definition)

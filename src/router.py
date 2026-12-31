@@ -1,13 +1,12 @@
 """
 SOP router — selects the correct SOP for a given incident context.
 
-In production agentic systems, an agent may have many SOPs:
+An agent may have many SOPs:
   - incident-triage.sop.md
   - deployment-validation.sop.md
   - rollback-procedure.sop.md
 
-The router matches an incoming context (incident type, keywords, metadata)
-to the right SOP. No action is taken without routing first.
+The router matches a trigger string (e.g. an incident type) to the right SOP.
 """
 
 from __future__ import annotations
@@ -54,7 +53,8 @@ class SOPRegistry:
 
         Matching order:
           1. Exact trigger match
-          2. Trigger contains match (substring)
+          2. Substring match either way, case-insensitive (SOP trigger in
+             the string, or the string in the SOP trigger)
           3. NoSOPFound
 
         Args:

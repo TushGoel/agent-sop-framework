@@ -10,7 +10,7 @@ description: Validate deployment readiness before promoting to production
 MUST confirm deployment type before any validation:
 
 - `standard_deploy` → continue this SOP
-- `hotfix` → skip to Step 2 (abbreviated validation)
+- `hotfix` → continue this SOP; the SHOULD steps (2 and 4) may be skipped with a reason
 - `rollback` → use rollback-procedure SOP instead
 
 ## Step 1: Pre-flight Checks

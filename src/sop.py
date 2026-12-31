@@ -4,7 +4,7 @@ SOP (Standard Operating Procedure) definition and parser.
 SOPs are Markdown files with a structured format:
   - YAML frontmatter: name, version, trigger conditions
   - Steps: numbered sections with MUST/SHOULD/MAY directives
-  - Checkpoints: pre-action checklists that must pass before proceeding
+  - Checklists: "- [ ]" items parsed into SOPStep.checklist (not enforced by the runner)
   - Routing: Step 0 always routes to the right SOP before any action
 
 This module parses .sop.md files into structured SOPDefinition objects
@@ -21,8 +21,8 @@ from typing import Optional
 
 class Directive(str, Enum):
     MUST = "MUST"       # mandatory — runner blocks if skipped
-    SHOULD = "SHOULD"   # recommended — runner warns if skipped
-    MAY = "MAY"         # optional
+    SHOULD = "SHOULD"   # recommended — skip allowed via skip_step
+    MAY = "MAY"         # optional — handled the same as SHOULD
 
 
 @dataclass

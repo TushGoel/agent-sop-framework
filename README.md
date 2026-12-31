@@ -5,9 +5,9 @@
 ![Tests](https://img.shields.io/badge/tests-11%20passing-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-A framework for defining and executing **Standard Operating Procedures (SOPs)** in production AI agent systems.
+A small Python library for defining and executing **Standard Operating Procedures (SOPs)** for AI agents.
 
-Built on the principle: **an AI agent that can call any tool in any order is not a production system — it's a liability.** SOPs enforce structured, step-by-step execution with mandatory checkpoints, routing gates, and safe escalation.
+SOPs are Markdown files with numbered steps marked MUST / SHOULD / MAY. `SOPRegistry` picks an SOP by trigger string, and `SOPRunner` tracks step status: Step 0 (routing) must complete first, MUST steps cannot be skipped, and a run can end as complete, failed or escalated.
 
 ---
 
@@ -15,9 +15,9 @@ Built on the principle: **an AI agent that can call any tool in any order is not
 
 | | |
 |---|---|
-| **Problem** | AI agents with tool access behave non-deterministically. Without enforced procedures, they skip diagnostic steps, take destructive actions before verifying scope, and produce inconsistent outcomes. There's no way to audit what happened or why. |
-| **Solution** | SOPs define the exact procedure an agent must follow: which step comes first, which steps are mandatory, when to escalate, and what to verify before acting. The runner enforces these rules — the agent physically cannot skip a MUST step. |
-| **Impact** | Consistent, auditable agent behavior. Mandatory routing before any action. Safe escalation when the procedure doesn't apply. Every execution produces a structured result with step-by-step audit trail. |
+| **Problem** | AI agents with tool access behave non-deterministically. Without a defined procedure, they can skip diagnostic steps, act before verifying scope, and produce inconsistent outcomes. |
+| **Solution** | SOPs define the procedure an agent follows: which step comes first, which steps are mandatory, when to escalate, and what to verify before acting. `SOPRunner` raises if a MUST step is skipped, or is still pending when a later step completes. |
+| **Result** | Routing before any action step, explicit escalation when the procedure doesn't apply, and a `RunResult` listing each step's status and output. `RunResult` is held in memory and has no timestamps; persisting it is up to the caller. |
 
 ---
 
@@ -25,10 +25,10 @@ Built on the principle: **an AI agent that can call any tool in any order is not
 
 ```mermaid
 graph TD
-    A[Incident / Event] --> B[SOPRegistry<br/>route to correct SOP]
+    A[trigger string] --> B[SOPRegistry.route<br/>exact, then substring match]
 
-    B -->|trigger match| C[SOPDefinition<br/>steps · directives · checklist]
-    B -->|no match| D[NoSOPFound — escalate]
+    B -->|trigger match| C[SOPDefinition<br/>steps · directives · checklist<br/>checklist parsed, not enforced]
+    B -->|no match| D[NoSOPFound raised —<br/>caller escalates]
 
     C --> E[SOPRunner<br/>step-by-step executor]
 
@@ -36,15 +36,14 @@ graph TD
         E --> F{Step 0 complete?<br/>routing gate}
         F -->|No| G[RoutingNotComplete raised]
         F -->|Yes| H{Step directive}
-        H -->|MUST| I[Cannot skip — blocks execution]
-        H -->|SHOULD| J[Can skip with reason]
-        H -->|MAY| K[Optional]
+        H -->|MUST| I[skip_step raises MandatoryStepSkipped,<br/>later steps blocked while pending]
+        H -->|SHOULD / MAY| J[Can skip,<br/>reason recorded, not required]
     end
 
     E --> L{finish}
     L -->|all MUST complete| M[RunStatus.COMPLETE]
     L -->|MUST step pending| N[RunStatus.FAILED]
-    L -->|escalate called| O[RunStatus.ESCALATED<br/>full context to human]
+    E -.->|runner.escalate reason<br/>called by the caller at any point| O[RunStatus.ESCALATED<br/>step results so far + reason]
 ```
 
 ---
@@ -85,11 +84,13 @@ MUST verify blast radius before applying any fix:
 ```
 
 **Directives:**
-- `MUST` — mandatory. Runner blocks if skipped or pending at finish.
-- `SHOULD` — recommended. Runner allows skip with a reason.
-- `MAY` — optional. No enforcement.
+- `MUST` — mandatory. `skip_step` raises; `complete_step` on a later step raises while it is pending; `finish()` returns `FAILED` if it is still pending.
+- `SHOULD` — recommended. `skip_step` is allowed; the reason is recorded, not required.
+- `MAY` — optional. The runner treats it the same as `SHOULD`.
 
-**Step 0 is always a routing step.** No action step can run before Step 0 completes. This enforces the most common failure mode in agentic systems: taking action before understanding context.
+The directive is the first `MUST` / `SHOULD` / `MAY` word in the step body (default `SHOULD`). Checklist items (`- [ ]`) are parsed into `SOPStep.checklist` but the runner does not read them.
+
+**Step 0 is always a routing step.** No action step can run before Step 0 completes. This prevents a common failure mode in agentic systems: taking action before understanding context.
 
 ---
 
@@ -102,10 +103,10 @@ from src.router import SOPRegistry
 
 # Load SOPs from files
 registry = SOPRegistry()
-registry.load_file("sops/incident-triage.sop.md")
-registry.load_file("sops/deployment-validation.sop.md")
+registry.load_file("examples/sops/incident-triage.sop.md")
+registry.load_file("examples/sops/deployment-validation.sop.md")
 
-# Route to the correct SOP
+# Route to the correct SOP (raises NoSOPFound if nothing matches)
 sop = registry.route("deployment_failure")
 
 # Execute step-by-step
@@ -131,12 +132,16 @@ print(result.summary())
 ```
 SOP: incident-triage
 Status: COMPLETE
-Steps: 4/4
+Steps: 4/6
   ✓ Step 0: Route [complete]
   ✓ Step 1: Gather Context [complete]
   ✓ Step 2: Diagnose [complete]
   ✓ Step 3: Remediate [complete]
 ```
+
+`Steps: 4/6` counts completed steps against all six steps in the file. Steps 4 (SHOULD) and 5 (MAY) were left pending, which `finish()` allows; only a pending MUST step makes it return `FAILED`.
+
+**Routing:** `route(trigger)` returns the first registered SOP whose trigger equals the string exactly. Otherwise it returns the first SOP where either string contains the other (case-insensitive), so a short string such as `route("e")` matches any trigger containing `e`. If neither matches, it raises `NoSOPFound`.
 
 ### Enforcement in action
 
@@ -161,7 +166,7 @@ runner.skip_step(2, reason="pattern already identified from previous incident")
 # Novel incident — safe escalation
 result = runner.escalate("Unknown error pattern — no matching runbook")
 # result.status == RunStatus.ESCALATED
-# Full step history included for human reviewer
+# result.step_results: steps 0 and 1 complete, step 2 skipped
 ```
 
 ---
@@ -185,20 +190,26 @@ agent-sop-framework/
 
 ---
 
-## Two Execution Modes
+## Usage patterns (illustrative)
 
-SOPs execute differently depending on the workload:
+These sketches show how a caller might wire the runner. `incident_queue`, `agent`, `human`, `tools` and `escalate_to_human` stand for the caller's own code; they are not part of this library.
 
-### Batch mode — process a queue
-Run the same SOP across N incidents in sequence. Optimize for throughput.
+### Processing a queue
 
 ```python
+from src.router import NoSOPFound, SOPRegistry
+from src.runner import SOPRunner
+
 registry = SOPRegistry()
-registry.load_file("sops/incident-triage.sop.md")
+registry.load_file("examples/sops/incident-triage.sop.md")
 
 results = []
 for incident in incident_queue:
-    sop = registry.route(incident.type)
+    try:
+        sop = registry.route(incident.type)
+    except NoSOPFound:
+        escalate_to_human(incident)  # no SOP, so no runner: the caller escalates
+        continue
     runner = SOPRunner(sop)
     runner.start()
     runner.complete_step(0, output=incident.type)
@@ -207,37 +218,27 @@ for incident in incident_queue:
     runner.complete_step(3, output=agent.remediate(incident))
     results.append(runner.finish())
 
-# Human reviews batch results before any external actions
+# A human reviews the results before any external action
 approved = [r for r in results if human.approve(r)]
 ```
 
-**Batch mode characteristics:** Pre-loaded context (don't re-fetch knowledge base per incident), structured output (consistent format for human review), fast model (most incidents fit known patterns).
-
-### Deep investigation mode — single complex incident
-One incident that doesn't match known patterns. Spend time, not speed.
+### Investigating a single incident
 
 ```python
-sop = registry.route("unknown_pattern")
-runner = SOPRunner(sop)
-runner.start()
-
-# Step 0: routing — immediately escalate if no SOP matches
 try:
     sop = registry.route(incident.type)
 except NoSOPFound:
-    result = runner.escalate(f"No SOP for {incident.type!r} — routing to human with full context")
-    package_for_human(incident, result)  # include all gathered context
-    return
-
-# Extended investigation with live tool calls
-runner.complete_step(0, output="complex_incident — deep investigation mode")
-logs = tools.fetch_logs(incident.id, time_range="6h")
-state = tools.fetch_deployment_state(incident.id)
-runner.complete_step(1, output=f"logs={len(logs)} events, state={state}")
-# ...
+    escalate_to_human(incident)  # caller-defined
+else:
+    runner = SOPRunner(sop)
+    runner.start()
+    runner.complete_step(0, output="deployment_failure: continue SOP")
+    logs = tools.fetch_logs(incident.id, time_range="6h")
+    state = tools.fetch_deployment_state(incident.id)
+    runner.complete_step(1, output=f"logs={len(logs)} events, state={state}")
+    # If the pattern is unknown partway through, stop and hand over:
+    result = runner.escalate("Unknown error pattern")
 ```
-
-**Deep investigation characteristics:** Live tool calls, larger model with longer context, reasoning trace preserved for post-incident review, no time pressure.
 
 ---
 
@@ -245,11 +246,11 @@ runner.complete_step(1, output=f"logs={len(logs)} events, state={state}")
 
 ### 1. Why Step 0 is a mandatory routing step
 
-The most common failure mode in production agents is **acting before understanding context**. An agent that immediately calls `get_logs()` or `create_ticket()` on any incoming alert — without first classifying the incident type — will apply the wrong procedure to the wrong problem.
+A common failure mode in agents is **acting before understanding context**. An agent that immediately calls `get_logs()` or `create_ticket()` on any incoming alert — without first classifying the incident type — will apply the wrong procedure to the wrong problem.
 
-Step 0 enforces a routing gate: the runner raises `RoutingNotComplete` if any action step is attempted before Step 0 completes. This is not a prompt instruction — it's enforced at the infrastructure layer.
+Step 0 enforces a routing gate: the runner raises `RoutingNotComplete` if any action step is attempted before Step 0 completes. This check is in the runner code, not in a prompt instruction.
 
-**The production analogy:** In SRE culture, the first thing an oncall engineer does is verify the alert is real and classify the incident type. Running to the keyboard and executing commands before classification is how incidents get worse.
+**An SRE analogy:** In SRE culture, the first thing an oncall engineer does is verify the alert is real and classify the incident type. Running to the keyboard and executing commands before classification is how incidents get worse.
 
 ---
 
@@ -268,18 +269,18 @@ SOPs are written in structured Markdown, not Python functions or YAML configs. T
 `MUST` / `SHOULD` / `MAY` mirrors RFC 2119 language used in protocol specifications and SRE runbooks. It gives three levels:
 
 - `MUST` — the SOP breaks if this is skipped. Hard enforcement.
-- `SHOULD` — best practice. Skipping is allowed but must be explicit (with a reason logged). No silent skips.
-- `MAY` — genuinely optional. Skip freely.
+- `SHOULD` — best practice. Skipping must be an explicit `skip_step` call; a reason is recorded if given (it is not required).
+- `MAY` — genuinely optional. The runner handles it the same as `SHOULD`.
 
-**Why not just required/optional?** Because "optional" in production often means "skipped when things are busy." `SHOULD` forces an explicit decision and logs the reason — which is exactly what you want for post-incident review.
+**Why not just required/optional?** Because "optional" in practice often means "skipped when things are busy." A `SHOULD` step stays pending until it is completed or explicitly skipped, and a skip reason is stored in the step result for later review.
 
 ---
 
 ### 4. Escalation as a first-class concept
 
-`runner.escalate(reason)` is not an error state — it's a designed outcome. Novel incidents that don't match any known SOP pattern should escalate immediately with full context, not fail silently or retry indefinitely.
+`runner.escalate(reason)` is not an error state — it's a designed outcome. The caller decides when to call it, for example when the diagnosis doesn't match a known pattern. When `route()` finds no SOP it raises `NoSOPFound`; there is no runner at that point, so the caller handles the escalation.
 
-The escalation result includes the complete step history up to that point — every step completed, every piece of output collected — so the human reviewer has everything they need without re-investigating.
+The escalation result includes the step results recorded so far (status and output of each completed or skipped step) plus the reason, so a human reviewer can see what was already done.
 
 ---
 
